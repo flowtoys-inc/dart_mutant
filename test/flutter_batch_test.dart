@@ -732,6 +732,152 @@ void main() {
     });
   });
 
+  group('suitesOfLines', () {
+    List<({String text, bool cut})> lines(String text) => [
+      for (final line in const LineSplitter().convert(text))
+        (text: line, cut: false),
+    ];
+
+    /// The start of a line of the test runner that was longer than is
+    /// read: an event of the test [test], or of none.
+    ({String text, bool cut}) cut({int? test}) => (
+      text: test == null
+          ? '{"suite":{"id":1,"platform":"vm","path":"/copy/xxxxx'
+          : '{"testID":$test,"messageType":"print","message":"xxxxx',
+      cut: true,
+    );
+
+    /// Three wrappers whose tests passed. The tests of the second have
+    /// the ids 9 to 11 (the last is its tearDownAll), and its suite has
+    /// the id 6.
+    Report three() => Report()
+      ..wrapper(0)
+      ..wrapper(1)
+      ..wrapper(2)
+      ..end(success: true);
+
+    test('says of the lines of a report what suitesOf says of the report', () {
+      final report = Report()
+        ..wrapper(0)
+        ..wrapper(1, fails: 'first')
+        ..end(success: false);
+      final (:suites, :done) = suitesOfLines(lines(report.text));
+      expect(done, isFalse);
+      expect(suites.keys, [0, 1]);
+      expect(suites[0]!.outcome, Outcome.passed);
+      expect(suites[1]!.outcome, Outcome.failed);
+      expect(suites[1]!.tests, 2);
+    });
+
+    test('a line can be as long as an event whose text is at the limit, '
+        'whatever its characters', () {
+      expect(reportLineLimit, 6 * suiteTextLimit + 4096);
+    });
+
+    test('a line that was cut makes the wrapper of its test unclear, and '
+        'no other', () {
+      final all = lines(three().text);
+      final second = all.indexWhere(
+        (line) => line.text.contains('"suite":{"id":6,'),
+      );
+      expect(second, greaterThan(0));
+      for (final test in [9, 10, 11]) {
+        // After the start of the test: the tests of a wrapper follow
+        // its suite, a line each for the start and the end.
+        final at = all.indexWhere(
+          (line) => line.text.contains('"test":{"id":$test,'),
+        );
+        expect(at, greaterThan(second), reason: '$test');
+        final suites = suitesOfLines([
+          ...all.take(at + 1),
+          cut(test: test),
+          ...all.skip(at + 1),
+        ]).suites;
+        expect(suites[0]!.outcome, Outcome.passed, reason: '$test');
+        expect(suites[1]!.outcome, Outcome.undecided, reason: '$test');
+        expect(suites[1]!.tests, 2, reason: '$test');
+        expect(suites[2]!.outcome, Outcome.passed, reason: '$test');
+      }
+    });
+
+    test('a line that was cut and names no test makes the wrapper that '
+        'began last unclear', () {
+      final all = lines(three().text);
+      final third = all.lastIndexWhere((line) => line.text.contains('"suite"'));
+      for (final (at, unclear) in [(third, 1), (third + 1, 2)]) {
+        final suites = suitesOfLines([
+          ...all.take(at),
+          cut(),
+          ...all.skip(at),
+        ]).suites;
+        for (final position in [0, 1, 2]) {
+          expect(
+            suites[position]!.outcome,
+            position == unclear ? Outcome.undecided : Outcome.passed,
+            reason: '$at $position',
+          );
+        }
+      }
+      // Before any wrapper began there is none to doubt.
+      final suites = suitesOfLines([cut(), ...all]).suites;
+      expect(suites.values.map((suite) => suite.outcome), [
+        Outcome.passed,
+        Outcome.passed,
+        Outcome.passed,
+      ]);
+    });
+
+    test('a line that was cut and names a test of no wrapper changes '
+        'nothing', () {
+      final all = lines(three().text);
+      final suites = suitesOfLines([
+        ...all.take(all.length - 1),
+        cut(test: 999),
+        all.last,
+      ]).suites;
+      expect(suites.values.map((suite) => suite.outcome), [
+        Outcome.passed,
+        Outcome.passed,
+        Outcome.passed,
+      ]);
+    });
+
+    test('a line that was cut is not read as an event, whatever its '
+        'start says', () {
+      final all = lines(three().text);
+      final done = all.removeLast();
+      // Whole, this line would end the run with success: false.
+      final read = suitesOfLines([
+        ...all,
+        (text: '{"success":false,"type":"done","time":1}', cut: true),
+        done,
+      ]);
+      expect(read.done, isTrue);
+      expect(read.suites[2]!.outcome, Outcome.undecided);
+    });
+
+    test('what the tests printed is searched for the form of a compiler '
+        'error an event at a time, and not across two', () {
+      Outcome after(List<String> prints) {
+        final report = Report();
+        final id = report.suite(0);
+        final first = report.start(id, 'first');
+        for (final text in prints) {
+          report.print(first, text);
+        }
+        report
+          ..error(first, 'Expected: <1>')
+          ..done(first, 'failure')
+          ..end(success: false);
+        return suitesOfLines(lines(report.text)).suites[0]!.outcome;
+      }
+
+      expect(after(['a.dart:3:4: Error: bad']), Outcome.undecided);
+      expect(after(['x', 'a.dart:3:4: Error: bad', 'y']), Outcome.undecided);
+      expect(after(['a.dart:3:4: Err', 'or: bad']), Outcome.failed);
+    });
+  });
+
   group('attributable', () {
     const passed = SuiteRun(outcome: Outcome.passed, tests: 1, milliseconds: 1);
     const failed = SuiteRun(outcome: Outcome.failed, tests: 1, milliseconds: 1);
