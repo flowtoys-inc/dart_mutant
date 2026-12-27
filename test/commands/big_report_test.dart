@@ -5,6 +5,8 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dart_mutant/src/commands/flutter_batch.dart';
+import 'package:dart_mutant/src/driver.dart';
 import 'package:dart_mutant/src/flutter_batch.dart';
 import 'package:test/test.dart';
 
@@ -82,5 +84,47 @@ void main() {
     expect(result.stderr, isEmpty);
     expect(result.exitCode, 0);
     expect(result.stdout, '$wrappers $wrappers true\n');
+  });
+
+  test('a line is read whole when its text is at the limit and every '
+      'character of it is six bytes in the report', () {
+    const ofAPrint = 'null'.length + 2;
+    const ofTheError = 'Expected: <1>'.length + 2;
+    Outcome after(int printed) {
+      var time = 0;
+      String line(Map<String, Object?> event, String type) =>
+          '${jsonEncode({...event, 'type': type, 'time': time += 10})}\n';
+      package
+          .file('report.json')
+          .writeAsStringSync(
+            [
+              line({
+                'suite': {'id': 0, 'path': '/copy/${wrapperPathOf(0)}'},
+              }, 'suite'),
+              line({
+                'test': {
+                  'id': 1,
+                  'name': 'first',
+                  'suiteID': 0,
+                  'groupIDs': [1],
+                },
+              }, 'testStart'),
+              // U+0000 is written as \u0000.
+              line({'testID': 1, 'message': '\x00' * printed}, 'print'),
+              line({
+                'testID': 1,
+                'error': 'Expected: <1>',
+                'stackTrace': '',
+              }, 'error'),
+              line({'testID': 1, 'result': 'failure'}, 'testDone'),
+              line({'success': false}, 'done'),
+            ].join(),
+          );
+      return suitesIn(package.file('report.json').path).suites[0]!.outcome;
+    }
+
+    const most = suiteTextLimit - ofAPrint - ofTheError;
+    expect(after(most), Outcome.failed);
+    expect(after(most + 1), Outcome.undecided);
   });
 }

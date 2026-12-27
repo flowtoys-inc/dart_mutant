@@ -800,26 +800,45 @@ void main() {
       }
     });
 
-    test('a line that was cut and names no test makes the wrapper that '
-        'began last unclear', () {
+    test('a line that was cut and does not say which test makes every '
+        'wrapper that has begun unclear, and none after it', () {
       final all = lines(three().text);
       final third = all.lastIndexWhere((line) => line.text.contains('"suite"'));
-      for (final (at, unclear) in [(third, 1), (third + 1, 2)]) {
-        final suites = suitesOfLines([
-          ...all.take(at),
+      for (final (at, clear) in [(third, 1), (third + 1, 0)]) {
+        for (final line in [
           cut(),
-          ...all.skip(at),
-        ]).suites;
-        for (final position in [0, 1, 2]) {
-          expect(
-            suites[position]!.outcome,
-            position == unclear ? Outcome.undecided : Outcome.passed,
-            reason: '$at $position',
-          );
+          // The test is not the first thing of the line.
+          (text: '{"messageType":"print","testID":3,"message":"x', cut: true),
+          (text: '{"testID": 3,"message":"x', cut: true),
+        ]) {
+          final suites = suitesOfLines([
+            ...all.take(at),
+            line,
+            ...all.skip(at),
+          ]).suites;
+          expect(suites.values.map((suite) => suite.outcome), [
+            for (var position = 0; position < 3; position++)
+              position < 3 - clear ? Outcome.undecided : Outcome.passed,
+          ], reason: '$at $line');
         }
       }
       // Before any wrapper began there is none to doubt.
       final suites = suitesOfLines([cut(), ...all]).suites;
+      expect(suites.values.map((suite) => suite.outcome), [
+        Outcome.passed,
+        Outcome.passed,
+        Outcome.passed,
+      ]);
+    });
+
+    test('a line that was cut and names a test with a number that is none '
+        'changes nothing', () {
+      final all = lines(three().text);
+      final suites = suitesOfLines([
+        ...all.take(all.length - 1),
+        (text: '{"testID":${'9' * 30},"message":"x', cut: true),
+        all.last,
+      ]).suites;
       expect(suites.values.map((suite) => suite.outcome), [
         Outcome.passed,
         Outcome.passed,
@@ -844,16 +863,14 @@ void main() {
 
     test('a line that was cut is not read as an event, whatever its '
         'start says', () {
-      final all = lines(three().text);
-      final done = all.removeLast();
-      // Whole, this line would end the run with success: false.
+      final all = lines(three().text)..removeLast();
+      // Whole, this line would say that the run is done.
       final read = suitesOfLines([
         ...all,
-        (text: '{"success":false,"type":"done","time":1}', cut: true),
-        done,
+        (text: '{"success":true,"type":"done","time":1}', cut: true),
       ]);
-      expect(read.done, isTrue);
-      expect(read.suites[2]!.outcome, Outcome.undecided);
+      expect(read.done, isNull);
+      expect(read.suites[2]!.complete, isFalse);
     });
 
     test('what the tests printed is searched for the form of a compiler '
@@ -875,6 +892,30 @@ void main() {
       expect(after(['a.dart:3:4: Error: bad']), Outcome.undecided);
       expect(after(['x', 'a.dart:3:4: Error: bad', 'y']), Outcome.undecided);
       expect(after(['a.dart:3:4: Err', 'or: bad']), Outcome.failed);
+    });
+
+    test('the limit is for all the events of a wrapper together', () {
+      const ofAPrint = 'null'.length + 2;
+      const ofTheError = 'Expected: <1>'.length + 2;
+      Outcome after(List<int> prints) {
+        final report = Report();
+        final id = report.suite(0);
+        final first = report.start(id, 'first');
+        for (final length in prints) {
+          report.print(first, 'x' * length);
+        }
+        report
+          ..error(first, 'Expected: <1>')
+          ..done(first, 'failure')
+          ..end(success: false);
+        return suitesOfLines(lines(report.text)).suites[0]!.outcome;
+      }
+
+      const third = (suiteTextLimit - ofTheError) ~/ 3 - ofAPrint;
+      const rest = (suiteTextLimit - ofTheError) % 3;
+      expect(after([third, third, third + rest]), Outcome.failed);
+      expect(after([third, third, third + rest + 1]), Outcome.undecided);
+      expect(after([third, third + rest + 1, third]), Outcome.undecided);
     });
   });
 

@@ -391,9 +391,10 @@ final _testOfLine = RegExp(r'^\{"testID":(\d+),');
 /// A line with `cut` is the start of a line that was too long to read
 /// ([reportLineLimit]). It is not read as an event. Its text alone is
 /// more than is kept of a wrapper, so the wrapper of its test is unclear,
-/// as it would be had the line been read; when it names no test, the
-/// wrapper that began last is (the wrappers of a start run one after
-/// another).
+/// as it would be had the line been read; when its start does not say
+/// which test, every wrapper that has begun is. The time of the line,
+/// which is at its end, is not known: such a line does not move the end
+/// of its wrapper, and an error on it is not looked at.
 ({Map<int, SuiteRun> suites, bool? done}) suitesOfLines(
   Iterable<({String text, bool cut})> lines,
 ) {
@@ -417,9 +418,14 @@ final _testOfLine = RegExp(r'^\{"testID":(\d+),');
   for (final (text: line, :cut) in lines) {
     if (cut) {
       final test = _testOfLine.firstMatch(line)?[1];
-      final at = test == null ? last : suiteOf[int.parse(test)];
-      if (at != null) {
-        unclear.add(at);
+      if (test == null) {
+        unclear.addAll(started.keys);
+      } else {
+        // A number too long to be one is the test of no wrapper.
+        final at = suiteOf[int.tryParse(test)];
+        if (at != null) {
+          unclear.add(at);
+        }
       }
       continue;
     }

@@ -41,12 +41,14 @@ String readText(String path) {
 
 /// The lines of the file at [path], one at a time, as UTF-8 (a byte that
 /// is not UTF-8 becomes U+FFFD). A line ends with a line feed; the last one
-/// need not. A file that cannot be opened has none.
+/// need not. A file that is not there has none.
 ///
 /// The file is read [chunk] bytes at a time, and no more of it is held
 /// than the line that is being read: a file of several GB, which cannot
 /// be read as one text, is read like any other. Of a line of more than
 /// [most] bytes only the first [most] are kept, and `cut` says so.
+///
+/// The file is closed when the last line has been taken: read to the end.
 Iterable<({String text, bool cut})> linesOf(
   String path, {
   required int most,
@@ -55,7 +57,7 @@ Iterable<({String text, bool cut})> linesOf(
   final RandomAccessFile file;
   try {
     file = File(path).openSync();
-  } on FileSystemException {
+  } on PathNotFoundException {
     return;
   }
   try {

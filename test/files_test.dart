@@ -140,17 +140,26 @@ void main() {
       ]);
     });
 
-    test('a file that is not there has no lines', () {
+    test('a file that is not there has no lines; one that is there and '
+        'cannot be opened is an error', () {
       expect(linesOf('${package.path}/none', most: 5), isEmpty);
+      // A directory is there, and is no file to open.
+      expect(
+        () => linesOf(package.path, most: 5).toList(),
+        throwsA(isA<FileSystemException>()),
+      );
     });
 
-    test('the file is read a part at a time: nothing is read before the '
-        'first line is asked for, and no more than that line needs', () {
+    test('nothing of the file is read before the first line is asked '
+        'for', () {
       final file = package.file('report')..writeAsStringSync('one\ntwo\n');
       final lines = linesOf(file.path, most: 5, chunk: 4).iterator;
       file.writeAsStringSync('uno\ndos\n');
       expect(lines.moveNext(), isTrue);
       expect(lines.current.text, 'uno');
+      // To the end, which closes the file.
+      expect(lines.moveNext(), isTrue);
+      expect(lines.moveNext(), isFalse);
     });
   });
 }
