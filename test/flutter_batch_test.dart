@@ -52,10 +52,10 @@ class Report {
     'isFailure': false,
   });
 
-  void print(int test, String message) => _add({
+  void print(int test, String message, {String type = 'print'}) => _add({
     'type': 'print',
     'testID': test,
-    'messageType': 'print',
+    'messageType': type,
     'message': message,
   });
 
@@ -387,7 +387,7 @@ void main() {
       expect(at, greaterThan(0));
       expect(text.indexOf('setUpAll('), greaterThan(at));
       expect(
-        text.indexOf('return (tests.main as dynamic)();'),
+        text.indexOf('(tests.main as dynamic)()'),
         greaterThan(text.indexOf('tearDownAll(')),
       );
     });
@@ -398,8 +398,12 @@ void main() {
         text,
         contains("import '../../test/flutter_test_config.dart' as config;"),
       );
-      expect(text, contains('return config.testExecutable(tests.main);'));
+      expect(text, contains('() => config.testExecutable(tests.main),'));
       expect(text, isNot(contains('as dynamic')));
+      expect(
+        source(id: -1, config: '../../test/flutter_test_config.dart'),
+        contains('return config.testExecutable(tests.main);'),
+      );
     });
 
     test('a wrapper of a mutant does not run its tests when the working '
@@ -429,6 +433,40 @@ void main() {
         leftByTests,
         'the tests left or changed a file in the working copy',
       );
+    });
+
+    // What it does is in test/commands/stop_after_failure_test.dart, which
+    // runs it.
+    test('a wrapper of a mutant leaves out what comes after a test that '
+        'failed; one without a mutant leaves out nothing', () {
+      const main = '(tests.main as dynamic)()';
+      expect(
+        source(),
+        contains(
+          'return runZoned<Object?>(\n    () => $main,\n'
+          '    zoneValues: {#test.declarer: '
+          '_StopsAfterFailure(Declarer.current!)},\n  );',
+        ),
+      );
+      expect(source(), contains("Invoker.current!.skip('$leftOut');"));
+      final none = source(id: -1);
+      // Nothing in front of its first import, after the library of the tests
+      // or after its main.
+      expect(
+        none,
+        startsWith(
+          '// Written by dart_mutant for one run, and removed with it.\n'
+          "import 'dart:io';\n\n"
+          "import 'package:flutter_test/flutter_test.dart';\n\n"
+          "import 'package:fixture/a.dart' as target;\n",
+        ),
+      );
+      expect(none, endsWith('\n  return $main;\n}\n'));
+      for (final part in ['test_api', 'dart:async', 'Declarer', leftOut]) {
+        expect(source(), contains(part));
+        expect(none, isNot(contains(part)));
+      }
+      expect(leftOut, 'dart_mutant: left out, a test before this one failed');
     });
 
     test('what is compared: everything in the working copy but .dart_tool '
@@ -467,6 +505,43 @@ void main() {
       // loading and 8 for the four tests, 10 ms apart; 9 with an error.
       expect(suites[0]!.milliseconds, 100);
       expect(suites[1]!.milliseconds, 110);
+    });
+
+    test('the tests left out after one that failed: the wrapper failed, and '
+        'they are not counted', () {
+      final report = Report();
+      final id = report.suite(0);
+      report.test(id, 'first', result: 'failure');
+      for (final name in ['second', 'third']) {
+        final test = report.start(id, name);
+        report
+          ..print(test, leftOut, type: 'skip')
+          ..done(test, 'success');
+      }
+      report.end(success: false);
+      final suite = suitesOf(report.text).suites[0]!;
+      expect(suite.outcome, Outcome.failed);
+      expect(suite.tests, 1);
+    });
+
+    test('a test left out where none failed is not read as one that '
+        'passed', () {
+      Outcome after(String type, String message) {
+        final report = Report();
+        final id = report.suite(0);
+        report.test(id, 'first');
+        final second = report.start(id, 'second');
+        report
+          ..print(second, message, type: type)
+          ..done(second, 'success')
+          ..end(success: true);
+        return suitesOf(report.text).suites[0]!.outcome;
+      }
+
+      expect(after('skip', leftOut), Outcome.undecided);
+      // A test that skips itself, and one that prints the same.
+      expect(after('skip', 'not on this machine'), Outcome.passed);
+      expect(after('print', leftOut), Outcome.passed);
     });
 
     test('a report that says that all passed', () {
