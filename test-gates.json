@@ -21,6 +21,11 @@
       "impact": "A mutant the tests did not notice is reported as killed, a place in the report points at other code, or an outdated result is reused after the file, its tests or the command changed"
     },
     {
+      "path": "lib/src/lines.dart",
+      "decides": "Whether a mutant is on the lines a file is limited to, what \"lines\" in a plan is, and how a report says that a file was limited",
+      "impact": "A mutant on a line that was asked for is left out as if it were elsewhere, or the report of some lines is taken for the report of a whole file"
+    },
+    {
       "path": "lib/src/shard.dart",
       "decides": "Which mutants of a file a part of a run with --shard takes, what a value of --shard is, and how a report says that it is a part",
       "impact": "A mutant belongs to no part and is never run, or the report of a part is taken for the report of a whole run"

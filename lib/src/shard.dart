@@ -1,4 +1,5 @@
 import 'json.dart';
+import 'lines.dart';
 import 'typed_mutators.dart';
 
 /// One part of a run that `--shard` divides: part [index] of [count],
@@ -88,8 +89,21 @@ Shard? parseShard(String value) {
 /// (no test, tests that fail without a mutant, …). They are not in the
 /// report, so a part has to name them: otherwise the parts of a run in
 /// which a file failed everywhere would fit together.
-JsonObject reportConfig({Shard? shard, List<String> notTested = const []}) => {
+///
+/// [lines] are the files whose mutants the run was limited to some lines
+/// in, with those lines (`limitsOf` reads them). The mutants on no such line
+/// are `Pending`.
+JsonObject reportConfig({
+  Shard? shard,
+  List<String> notTested = const [],
+  Map<String, List<LineRange>> lines = const {},
+}) => {
   'mutatorsVersion': mutatorsVersion,
+  if (lines.isNotEmpty)
+    'lines': {
+      for (final MapEntry(key: path, :value) in lines.entries)
+        path: linesJson(value),
+    },
   if (shard != null)
     'shard': {
       'index': shard.index,

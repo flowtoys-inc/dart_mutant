@@ -1,4 +1,5 @@
 import 'json.dart';
+import 'lines.dart';
 import 'mutant.dart';
 import 'mutation_run.dart';
 import 'shard.dart';
@@ -24,11 +25,21 @@ class _File {
 }
 
 class _Part {
-  _Part(this.name, this.shard, this.notTested, this.writer, this.files);
+  _Part(
+    this.name,
+    this.shard,
+    this.notTested,
+    this.lines,
+    this.writer,
+    this.files,
+  );
 
   final String name;
   final Shard shard;
   final List<String> notTested;
+
+  /// The files that were limited to some of their lines.
+  final Map<String, List<LineRange>> lines;
 
   /// The tool and the mutators that wrote the part.
   final JsonObject writer;
@@ -115,8 +126,9 @@ _Mutant? _readMutant(String source, Object? value) {
 _Part? _readPart(PartFile file) {
   final report = asObject(file.content);
   final part = partOf(report);
+  final lines = limitsOf(report);
   final files = asObject(report?['files']);
-  if (report == null || part == null || files == null) {
+  if (report == null || part == null || lines == null || files == null) {
     return null;
   }
   final read = <String, _File>{};
@@ -136,12 +148,19 @@ _Part? _readPart(PartFile file) {
     }
     read[path] = _File(source, found);
   }
-  return _Part(file.name, part.shard, part.notTested, writerOf(report), read);
+  return _Part(
+    file.name,
+    part.shard,
+    part.notTested,
+    lines,
+    writerOf(report),
+    read,
+  );
 }
 
 /// Why the [file] at [path] of [part] is not the one [first] mutated, or
 /// `null` when it is, with every mutant evaluated by the part it belongs to
-/// and by no other.
+/// and by no other, and none that is on no line of the run.
 String? _mismatch(String path, _Part part, _File file, _Part first) {
   final expected = first.files[path]!;
   final at = '${part.shown}: $path';
@@ -157,6 +176,13 @@ String? _mismatch(String path, _Part part, _File file, _Part first) {
       return '$at: mutant $index is not the one of ${first.shown}';
     }
     final evaluated = mutant.result.status != notRun;
+    if (!onLines(file.source, mutant.result.mutant, part.lines[path])) {
+      if (evaluated) {
+        return '$at: mutant $index has a status (${mutant.result.status}), '
+            'and is on none of the lines of the run';
+      }
+      continue;
+    }
     if (evaluated != part.shard.has(index)) {
       return evaluated
           ? '$at: mutant $index has a status (${mutant.result.status}), '
@@ -166,6 +192,11 @@ String? _mismatch(String path, _Part part, _File file, _Part first) {
   }
   return null;
 }
+
+JsonObject _limitOf(_Part part) => {
+  for (final MapEntry(key: path, value: lines) in part.lines.entries)
+    path: linesJson(lines),
+};
 
 /// How many parts that are missing are named, one line each.
 const _shownMissing = 20;
@@ -183,18 +214,29 @@ const _shownMissing = 20;
 /// - all parts divide the run into the same number, and each of the parts
 ///   1 to that number is there once;
 /// - no part names a file that could not be mutation tested;
+/// - the parts were limited to the same lines of the same files, or not at
+///   all;
 /// - the parts have the same files, with the same source and the same
 ///   mutants (a part of another state of the file has others). The tests
 ///   and the test command of a part are not in its report, so that they
 ///   were the same is not checked;
 /// - every mutant was evaluated by the part it belongs to, and is `Pending`
-///   in all others.
-({Map<String, FileRun> files, List<String> problems}) mergeParts(
-  List<PartFile> files,
-) {
-  ({Map<String, FileRun> files, List<String> problems}) refused(
+///   in all others. One on none of the lines the run was limited to is
+///   `Pending` in every part, and stays that in the result: `lines` is that
+///   limit, for its report.
+({
+  Map<String, FileRun> files,
+  Map<String, List<LineRange>> lines,
+  List<String> problems,
+})
+mergeParts(List<PartFile> files) {
+  ({
+    Map<String, FileRun> files,
+    Map<String, List<LineRange>> lines,
     List<String> problems,
-  ) => (files: const {}, problems: problems);
+  })
+  refused(List<String> problems) =>
+      (files: const {}, lines: const {}, problems: problems);
 
   final parts = <_Part>[];
   final problems = <String>[];
@@ -261,6 +303,12 @@ const _shownMissing = 20;
     for (final path in part.notTested) {
       problems.add('${part.shown}: $path could not be mutation tested');
     }
+    if (!sameJson(_limitOf(part), _limitOf(first))) {
+      problems.add(
+        '${part.shown} was limited to other lines than ${first.shown}',
+      );
+      continue;
+    }
     final paths = part.files.keys.toList();
     if (!sameJson(paths, first.files.keys.toList())) {
       problems.add(
@@ -295,6 +343,7 @@ const _shownMissing = 20;
           ],
         ),
     },
+    lines: first.lines,
     problems: const [],
   );
 }

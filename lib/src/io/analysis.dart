@@ -183,14 +183,21 @@ class PackageAnalysis {
   }
 
   /// Takes [content] as the content of [path] (relative to the package, with
-  /// `/`) and returns the typed mutants of it. [content] may start with a
+  /// `/`): what [compileErrorOf] and [resolved] compare a mutant with, until
+  /// [release]. [content] may start with a byte order mark.
+  Future<void> take(String path, String content) async {
+    final file = _absolute(path);
+    await _setContent(file, _withoutMark(content));
+    _baseline[path] = await _refused(file);
+  }
+
+  /// Takes [content] as the content of [path] (see [take]) and returns the typed mutants of it. [content] may start with a
   /// byte order mark; the offsets count it.
   Future<List<Mutant>> typedMutantsOf(String path, String content) async {
     final file = _absolute(path);
     final plain = _withoutMark(content);
     final shift = content.length - plain.length;
-    await _setContent(file, plain);
-    _baseline[path] = await _refused(file);
+    await take(path, content);
     final result = await _contextOf(file).currentSession.getResolvedUnit(file);
     if (result is! ResolvedUnitResult) {
       throw AnalysisUnavailable('cannot resolve $path');
@@ -214,7 +221,7 @@ class PackageAnalysis {
   /// Why [mutated], as the content of [path], does not compile: the first
   /// message of the analyzer that the file did not have before, or had less
   /// often
-  /// ([typedMutantsOf] has to be called for [path] first). `null` when it
+  /// ([take] or [typedMutantsOf] has to be called for [path] first). `null` when it
   /// compiles as well as the file did.
   ///
   /// Only [path] is looked at. A mutant that breaks another file (a changed

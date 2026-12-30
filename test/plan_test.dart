@@ -22,7 +22,36 @@ void main() {
       expect(targets.first.file, 'lib/b.dart');
     });
 
+    test('"lines" limits a file to some of its lines; without it the whole '
+        'file is meant', () {
+      final targets = parsePlan('''
+{
+  "version": 1,
+  "targets": [
+    {"file": "lib/a.dart", "tests": [], "lines": [[3, 5], [9, 9]]},
+    {"file": "lib/b.dart", "tests": [], "lines": []},
+    {"file": "lib/c.dart", "tests": []}
+  ]
+}''');
+      expect(targets[0].lines, [(first: 3, last: 5), (first: 9, last: 9)]);
+      expect(targets[1].lines, isEmpty);
+      expect(targets[1].lines, isNotNull);
+      expect(targets[2].lines, isNull);
+    });
+
     for (final (name, text, message) in [
+      (
+        'lines that are no ranges',
+        '{"version": 1, "targets": [{"file": "lib/a.dart", "tests": [], '
+            '"lines": [3, 5]}]}',
+        'targets[0]: "lines" must be a list of [first, last]',
+      ),
+      (
+        'lines that say nothing',
+        '{"version": 1, "targets": [{"file": "lib/a.dart", "tests": [], '
+            '"lines": null}]}',
+        'targets[0]: "lines" must be a list of [first, last]',
+      ),
       ('not JSON', '{', 'not valid JSON: '),
       ('an array', '[]', 'must be a JSON object'),
       ('another version', '{"version": 2, "targets": []}', '"version" must'),

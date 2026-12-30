@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'json.dart';
+import 'lines.dart';
 import 'mutant.dart';
 import 'plan.dart';
 import 'shard.dart';
@@ -13,7 +14,8 @@ const survived = 'Survived';
 const timeout = 'Timeout';
 const compileError = 'CompileError';
 
-/// The status of a mutant that a run with `--shard` left to another part.
+/// The status of a mutant that a run did not take: one with `--shard` left
+/// it to another part, or it is on none of the lines the run was limited to.
 /// The report schema has it for a mutant that is not evaluated yet; a
 /// report with such a mutant is not a result.
 const notRun = 'Pending';
@@ -104,6 +106,17 @@ String classifyRun({
   );
 }
 
+/// True when [mutant] of [source] is on one of [lines]: any line from the
+/// one it starts on to the one it ends on, as the report gives them. Without
+/// [lines] every mutant is.
+bool onLines(String source, Mutant mutant, List<LineRange>? lines) =>
+    lines == null ||
+    touchesLines(
+      lines,
+      first: positionOf(source, mutant.offset).line,
+      last: positionOf(source, mutant.end).line,
+    );
+
 /// The mutants of a file as a run numbers them: the syntax mutants first, as
 /// test_gates 0.1.0 numbered them, then the typed ones. Each list is in the
 /// order of the source.
@@ -177,17 +190,19 @@ class FileRun {
 ///
 /// With [shard] the report is a part of a run (see [reportConfig]), and
 /// [notTested] are the files of the run that are not in it because they
-/// could not be mutation tested.
+/// could not be mutation tested. [lines] are the files that were limited to
+/// some of their lines.
 JsonObject buildReport(
   Map<String, FileRun> files, {
   JsonObject others = const {},
   Shard? shard,
   List<String> notTested = const [],
+  Map<String, List<LineRange>> lines = const {},
 }) => {
   'schemaVersion': '2',
   'thresholds': {'high': 100, 'low': 100},
   'framework': {'name': 'dart_mutant', 'version': packageVersion},
-  'config': reportConfig(shard: shard, notTested: notTested),
+  'config': reportConfig(shard: shard, notTested: notTested, lines: lines),
   'files': {
     ...others,
     for (final MapEntry(key: path, value: run) in files.entries)
@@ -240,7 +255,8 @@ bool isReport(String text) {
 /// files, as they are written. Nothing is kept of a file that is not a
 /// report, and nothing of a part of a run with `--shard`: its mutants of
 /// the other parts are not evaluated, and in the report of a whole run
-/// nothing would say so.
+/// nothing would say so. The same goes for a run that was limited to some
+/// lines of a file.
 ///
 /// Nothing is kept either of a report that another tool wrote, or another
 /// version of this one or of its mutators: the report of this run says
@@ -259,6 +275,7 @@ JsonObject otherReportFiles(String? existing, List<String> selected) {
   final report = asObject(decoded);
   if (report == null ||
       partOf(decoded) != null ||
+      (limitsOf(decoded)?.isNotEmpty ?? true) ||
       !sameJson(writerOf(report), writerOf(buildReport(const {})))) {
     return {};
   }
@@ -345,12 +362,10 @@ JsonObject incrementalEntry(FileInput input, List<MutantResult> results) => {
 ///
 /// The status of a `Timeout` is given as `null`, and so is its reason: it
 /// can come from the load of the machine, so it is measured again. So is
-/// the status of a mutant that run left to another part (`--shard`): it has
-/// none yet.
-List<({Mutant mutant, String? status, String? reason})>? reusableResults(
-  Object? entry,
-  FileInput input,
-) {
+/// the status of a mutant that run did not take (`--shard`, or lines it was
+/// limited to): it has none yet, and is `neverRun`.
+List<({Mutant mutant, String? status, String? reason, bool neverRun})>?
+reusableResults(Object? entry, FileInput input) {
   final object = asObject(entry);
   final mutants = object?['mutants'];
   if (object == null ||
@@ -358,7 +373,8 @@ List<({Mutant mutant, String? status, String? reason})>? reusableResults(
       !sameJson(object['input'], input.toJson())) {
     return null;
   }
-  final found = <({Mutant mutant, String? status, String? reason})>[];
+  final found =
+      <({Mutant mutant, String? status, String? reason, bool neverRun})>[];
   for (final item in mutants) {
     final mutant = asObject(item);
     final mutator = mutant?['mutator'];
@@ -383,6 +399,7 @@ List<({Mutant mutant, String? status, String? reason})>? reusableResults(
       status: status == timeout || status == notRun ? null : status,
       // Why a run was ended is true of that run only.
       reason: status == timeout ? null : reason as String?,
+      neverRun: status == notRun,
     ));
   }
   return found;
@@ -395,7 +412,7 @@ String _counts(Iterable<FileRun> runs) {
       runs.fold(0, (total, run) => total + of(run));
   final refused = sum((run) => run.refusedBeforeRun);
   final all = sum((run) => run.results.length);
-  // Only in a part of a run with --shard.
+  // Only in a part of a run with --shard, or with a limit to some lines.
   final left = sum((run) => run.count(notRun));
   return '${left == 0 ? '' : '${all - left} of '}$all mutants '
       '/ killed ${sum((run) => run.count(killed))} '

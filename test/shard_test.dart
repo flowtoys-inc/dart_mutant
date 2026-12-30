@@ -82,6 +82,26 @@ void main() {
       expect(reportConfig(notTested: ['lib/a.dart']), {'mutatorsVersion': 2});
     });
 
+    test('a run that was limited to some lines: of which files, and to '
+        'which', () {
+      final config = reportConfig(
+        lines: {
+          'lib/a.dart': [(first: 3, last: 5)],
+          'lib/b.dart': const [],
+        },
+      );
+      expect(config, {
+        'mutatorsVersion': 2,
+        'lines': {
+          'lib/a.dart': [
+            [3, 5],
+          ],
+          'lib/b.dart': <List<int>>[],
+        },
+      });
+      expect(partOf({'config': config}), isNull);
+    });
+
     test('a part: which one, and the files that could not be tested', () {
       expect(reportConfig(shard: const Shard(2, 4)), {
         'mutatorsVersion': 2,

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dart_mutant/src/json.dart';
+import 'package:dart_mutant/src/lines.dart';
 import 'package:dart_mutant/src/merge.dart';
 import 'package:dart_mutant/src/mutant.dart';
 import 'package:dart_mutant/src/mutation_run.dart';
@@ -48,6 +49,7 @@ JsonObject partReport(
   Shard shard, {
   Map<String, FileRun> files = whole,
   List<String> notTested = const [],
+  Map<String, List<LineRange>> lines = const {},
 }) =>
     jsonDecode(
           jsonEncode(
@@ -66,6 +68,7 @@ JsonObject partReport(
               },
               shard: shard,
               notTested: notTested,
+              lines: lines,
             ),
           ),
         )
@@ -130,6 +133,96 @@ void main() {
       expect((end.offset, end.end), (sourceB.length, sourceB.length));
       final all = merged.files['lib/a.dart']!.results[2].mutant;
       expect((all.offset, all.end), (0, sourceA.length));
+    });
+  });
+
+  group('parts of a run that was limited to some lines', () {
+    // The mutants on line 2 of `lib/a.dart` (all three: the last is all of
+    // the file), and those on line 3 of `lib/b.dart` (the last two).
+    const lines = {
+      'lib/b.dart': [(first: 3, last: 3)],
+    };
+    final limited = {
+      'lib/a.dart': whole['lib/a.dart']!,
+      'lib/b.dart': FileRun(
+        source: sourceB,
+        results: [
+          const MutantResult(times, notRun),
+          const MutantResult(minus, notRun),
+          ...whole['lib/b.dart']!.results.skip(2),
+        ],
+      ),
+    };
+    List<PartFile> limitedParts({
+      Map<String, List<LineRange>> said = lines,
+      Map<String, FileRun>? files,
+    }) => [
+      for (final index in [1, 2])
+        (
+          name: 'part-$index.json',
+          content: partReport(
+            Shard(index, 2),
+            files: files ?? limited,
+            lines: said,
+          ),
+        ),
+    ];
+
+    test('give the report of the limited run: what is on no line of it stays '
+        'Pending, and the report says so', () {
+      final merged = mergeParts(limitedParts());
+      expect(merged.problems, isEmpty);
+      expect(merged.lines, lines);
+      expect(
+        [for (final r in merged.files['lib/b.dart']!.results) r.status],
+        [notRun, notRun, killed, survived],
+      );
+      expect(
+        buildReport(merged.files, lines: merged.lines),
+        buildReport(limited, lines: lines),
+      );
+    });
+
+    test('a run without a limit has none after it is put together', () {
+      expect(mergeParts(partsOf(2)).lines, isEmpty);
+    });
+
+    test('are refused when only one of them says so', () {
+      final merged = mergeParts([limitedParts().first, partsOf(2).last]);
+      expect(merged.files, isEmpty);
+      expect(
+        merged.problems,
+        contains(
+          'shard 2/2 (part-2.json) was limited to other lines than '
+          'shard 1/2 (part-1.json)',
+        ),
+      );
+    });
+
+    test('are refused when a mutant on the lines was not evaluated', () {
+      final parts = limitedParts();
+      mutantOf(parts[0], 'lib/b.dart', 2)['status'] = notRun;
+      expect(mergeParts(parts).problems, [
+        'shard 1/2 (part-1.json): lib/b.dart: mutant 2 belongs to this part, '
+            'and was not evaluated',
+      ]);
+    });
+
+    test('are refused when a mutant on none of the lines has a status', () {
+      final parts = limitedParts();
+      mutantOf(parts[0], 'lib/b.dart', 0)['status'] = killed;
+      expect(mergeParts(parts).problems, [
+        'shard 1/2 (part-1.json): lib/b.dart: mutant 0 has a status (Killed), '
+            'and is on none of the lines of the run',
+      ]);
+    });
+
+    test('are no parts when their limit cannot be read', () {
+      final parts = limitedParts();
+      ((parts[0].content! as JsonObject)['config']! as JsonObject)['lines'] = 1;
+      expect(mergeParts(parts).problems, [
+        startsWith('part-1.json is not a part of a run'),
+      ]);
     });
   });
 

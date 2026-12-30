@@ -76,6 +76,21 @@ dart_mutant run --plan mutation-plan.json
 
 `file` and `tests` are relative to the package, with `/`, without `.` or `..`. The order of `targets` is the order of the run and of the report (with `--only`, what the report keeps about the other files comes first). With a plan nothing is guessed: only the tests it lists are run, and a file whose `tests` is empty, or names a file that is not there, fails the run.
 
+**A target can be limited to some lines of its file**, for a check of a change: the mutants on the lines it touched, and not those of the whole file.
+
+```json
+{ "file": "lib/pricing/basket.dart", "tests": ["test/unit/pricing/basket_test.dart"], "lines": [[12, 14], [30, 30]] }
+```
+
+- `lines` is a list of `[first, last]`, with line numbers from 1 of the file as it is now, both ends included. Without `lines` the whole file is run.
+- A mutant is run when **any** of its lines is in the list, from the one its `location` in the report starts on to the one it ends on.
+- The other mutants are in the report as `Pending`, and `config.lines` says which files were limited, and to what. The exit code is about the mutants on the lines, whether they were run now or their results are taken from the last run. What `--only` keeps of an earlier report is nothing when that report has such a limit.
+- **When there is no mutant to run on the lines, the tests are run once without one**, unless the last run killed a mutant on these lines or saw one survive: a file whose tests fail is one that could not be mutation tested, with or without a mutant on its lines. `"lines": []` asks for that alone.
+- The results of the last run are kept per mutant ([below](#results-of-the-last-run-and---force)). A later run takes those it asks for from them and runs the ones that were left out before.
+- Every mutant of the file is still made and checked by the analyzer (that gives them their numbers), and the tests are still run without a mutant first. What is saved is the test runs on the other mutants.
+
+It is a key of the plan and no option, because the lines belong to one file and a run can have many.
+
 **A key the plan does not have is refused** (exit code 2), with the place and the key (`unknown top-level key "tragets"`, or for `"test"` where `"tests"` was meant):
 
 ```
@@ -83,7 +98,7 @@ $ dart_mutant run --plan plan.json
 dart_mutant: plan.json: targets[0]: unknown key "test"
 ```
 
-The keys are `version` and `targets`, and in a target `file` and `tests`. It is the reason `test-gates.json` refuses unknown keys: a misspelt key that is silently ignored is a plan that says less than was meant, and the run that follows looks like the full one.
+The keys are `version` and `targets`, and in a target `file`, `tests` and `lines`. It is the reason `test-gates.json` refuses unknown keys: a misspelt key that is silently ignored is a plan that says less than was meant, and the run that follows looks like the full one.
 
 ### Options
 
@@ -128,7 +143,7 @@ A run starts by removing the report of the last run (with `--only`: what it says
 | `Killed`           | The test run failed                                                                          |
 | `Survived`         | The test run passed                                                                          |
 | `Timeout`          | The test run did not end within its limit, see [Time limits](#time-limits), or it held more memory than its limit and was ended, see [Memory limit](#memory-limit) (the report then says so as `statusReason`) |
-| `Pending`          | Only in the report of a part (`--shard`): the mutant belongs to another part, and was not evaluated in this one |
+| `Pending`          | Only in the report of a part (`--shard`) or of a file that the plan limits to some lines: the mutant belongs to another part, or is on none of the lines, and was not evaluated |
 | `CompileError`     | The mutant is not a program. Nothing was evaluated. Found by the analyzer before the run (the report has the message as `statusReason`), or, rarely, by the compiler in the test run (the output has `file.dart:12:3: Error:` or `Compilation failed`), see [Limitations](#limitations) |
 
 ## Mutators
@@ -244,7 +259,7 @@ The first run tests every mutant. After that a file is run again only when somet
 - the test command,
 - the version of this tool, or of its mutators.
 
-The results are kept in `.dart_tool/dart_mutant/incremental.json` (`.dart_tool` is ignored by git in every Dart project; `flutter clean` removes it, and the next run is a full one). An unchanged file is not even analyzed again, and is in the report as before, with a `duration` of 0.
+The results are kept in `.dart_tool/dart_mutant/incremental.json` (`.dart_tool` is ignored by git in every Dart project; `flutter clean` removes it, and the next run is a full one). An unchanged file is not even analyzed again, and is in the report as before, with a `duration` of 0. Only the mutants that no run has tested yet (those of another part of a run with `--shard`, or on none of the lines a plan asked for) are run then, and are built in like those of a first run.
 
 **A file that the mutated file imports is not part of this.** When `lib/basket.dart` is unchanged and `lib/discount.dart`, which it calls, changed, the results of `basket.dart` are reused as they are. The same goes for a helper that the test imports, for `pubspec.lock`, and for the SDK. `--force` tests everything; use it in CI and before a release.
 
@@ -345,7 +360,7 @@ Run with a start of the test runner of their own, and counted in the line of the
   - one whose `dart_test.yaml` says more than the names of tags (a timeout, `retry`, a tag with settings, platforms: the test runner would apply that to a mutant, and a program does not read the file). A line on stderr says so;
   - one whose package configuration does not have `test` and `test_api`;
   - one that cannot be run from a working copy (a pub workspace, a `path:` dependency outside the package).
-- A file whose results are taken from the last run. Only its `Timeout`s are measured again, each with a start of the test runner of its own.
+- A file whose results are taken from the last run. Only its `Timeout`s are measured again, each with a start of the test runner of its own. The mutants that no run has tested yet (another part of `--shard`, or none of the lines a plan asked for) are built in.
 
 The initializer of a top-level variable or of a `static` field is no exception: it runs once in a process, and every mutant has its own.
 
@@ -362,7 +377,7 @@ The processes are started in the working copies of `--jobs`: when a file has mor
 - **The choices are checked one by one.** That the program keeps its static types is asked of every choice alone; of all choices of a file together only that they compile.
 - **The program is not the test runner, and code can tell.** The file and its test are searched for the names that ask (see above); a library they import is not. The stack is another one as well (the frames below a test, and how many there are), and so is the directory `.dart_tool/dart_mutant_driver/` of the working copy, which is there while these processes run. Code that goes another way for any of that, with a mutant and not without, can be killed here and survive a start of the test runner.
 - **The file under test is another text**: with every mutant built in, where a start of the test runner has the one mutant written into it. Code that reads the source of the file under test while its tests run sees the difference.
-- **It does not always pay.** The tests are compiled and run without a mutant before the first mutant, which a file with few mutants does not get back: **a file with fewer than 25 mutants to run (those that compile, of this part with `--shard`) is not built in**, each of its mutants gets a start of the test runner from the beginning, and a line says so (`18 mutant(s) to run, fewer than 25: not built in, …`). A mutant that survives costs its tests in a process and then a start of the test runner. A file whose mutants mostly survive, or mostly cannot be built in, takes about as long as with `--one-by-one`; so does a file whose tests take seconds, where the time was never the start of the runner.
+- **It does not always pay.** The tests are compiled and run without a mutant before the first mutant, which a file with few mutants does not get back: **a file with fewer than 25 mutants to run (those that compile, of this part with `--shard`, on the lines the plan asks for) is not built in**, each of its mutants gets a start of the test runner from the beginning, and a line says so (`18 mutant(s) to run, fewer than 25: not built in, …`). A mutant that survives costs its tests in a process and then a start of the test runner. A file whose mutants mostly survive, or mostly cannot be built in, takes about as long as with `--one-by-one`; so does a file whose tests take seconds, where the time was never the start of the runner.
 - **A test whose result depends on how long something takes.** The program is compiled with the code of one run of the tests already compiled in, and has no test runner to start: the same code is faster in it. A test that only passes because a first call takes a measurable time (`expect(watch.elapsedMicroseconds, greaterThan(0))`) can fail here and pass under the test runner, and nothing in the file says so.
 - **A test that is slow because the machine is busy** fails as it does under the test runner; when that is a test without a mutant, the whole file falls back to a start of the test runner per mutant.
 
@@ -533,7 +548,8 @@ dart_mutant merge: FAILED (nothing was merged)
 - parts of different divisions (`1/2` and `2/4`);
 - a part that was written by another version of this tool or of its mutators than the one that merges;
 - parts with different files, another source of a file, or other mutants (a part of another state of the file, or made with other dependencies);
-- a mutant that its own part did not evaluate, or that another part gave a status, or a status, a place or a duration that a report of this tool cannot have;
+- parts that a plan limited to different lines, or only some of which were limited;
+- a mutant that its own part did not evaluate (unless it is on none of the lines of the run: then it is `Pending` in the merged report too, and `config.lines` is in it), or that another part gave a status, or a status, a place or a duration that a report of this tool cannot have;
 - a file that could not be mutation tested in a part (no test, tests that fail without a mutant, …). Such a file is not in a report, so each part names it in `config.shard.notTested`.
 
 A part that did not run must not pass for mutants that were killed: that is what these checks are for.
@@ -619,7 +635,7 @@ With one job and a start of the test runner per mutant (`--jobs 1` with `--one-b
 
 `reports/mutation/mutation.json` (or `--report`) is written in the [mutation-testing-elements JSON schema](https://github.com/stryker-mutator/mutation-testing-elements/tree/master/packages/report-schema), version 2: the schema the Stryker mutation testing tools write. `dart_mutant` is not one of those tools and is not affiliated with them; it writes the same format so that what reads that format can read this report.
 
-At the top `schemaVersion`, `thresholds`, `framework` (`dart_mutant` and its version) and `config` (`mutatorsVersion`, a number that changes when the mutators would make other mutants of the same source; and `shard` in the report of [a part of a run](#a-run-in-several-parts---shard-and-merge)). For each file: `language` (`dart`), `source` (the file as it was mutated), and for each mutant `id` (`<path>#<number>`), `mutatorName`, `replacement`, `location` (1-based lines and columns, `end` exclusive), `status`, `duration` in milliseconds (0 when no test was run in this run: the mutant does not compile, its result is taken from the last run, or it belongs to another part), and `statusReason` for a compile error the analyzer found. `thresholds` is there because the schema requires it and only colours a viewer; see above for why this tool has none.
+At the top `schemaVersion`, `thresholds`, `framework` (`dart_mutant` and its version) and `config` (`mutatorsVersion`, a number that changes when the mutators would make other mutants of the same source; and `shard` in the report of [a part of a run](#a-run-in-several-parts---shard-and-merge), and `lines` when a plan limited files to some lines). For each file: `language` (`dart`), `source` (the file as it was mutated), and for each mutant `id` (`<path>#<number>`), `mutatorName`, `replacement`, `location` (1-based lines and columns, `end` exclusive), `status`, `duration` in milliseconds (0 when no test was run in this run: the mutant does not compile, its result is taken from the last run, it belongs to another part, or it is on none of the lines), and `statusReason` for a compile error the analyzer found. `thresholds` is there because the schema requires it and only colours a viewer; see above for why this tool has none.
 
 The numbers after `#` are stable for the syntax mutators (they come first, in the order of the source). The typed mutants follow, in the order of the source. A tool that keys on a mutant should use `mutatorName`, the replaced text and `replacement`, not the number.
 
