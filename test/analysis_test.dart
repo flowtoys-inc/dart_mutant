@@ -41,6 +41,24 @@ void main() {
     );
   });
 
+  test(
+    'take is enough to ask what compiles, also after the file was '
+    'released: what it had wrong before is not held against a mutant',
+    () async {
+      const source = 'int f(int a) => a * 2;\nint g() => missing;\n';
+      package.write('lib/a.dart', source);
+      final analysis = PackageAnalysis.open(package.path);
+      addTearDown(analysis.dispose);
+      await analysis.typedMutantsOf('lib/a.dart', source);
+      await analysis.release('lib/a.dart');
+      await analysis.take('lib/a.dart', source);
+      Future<String?> errorOf(String content) async =>
+          (await analysis.resolved('lib/a.dart', content)).error;
+      expect(await errorOf(source.replaceFirst('*', '+')), isNull);
+      expect(await errorOf(source.replaceFirst('*', '/')), isNotNull);
+    },
+  );
+
   test('the message says why', () async {
     const source = 'int f(String? s) => s == null ? 0 : s.length;\n';
     package.write('lib/a.dart', source);

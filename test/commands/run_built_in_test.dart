@@ -1038,6 +1038,23 @@ dev_dependencies:
     );
   });
 
+  test('the mutants that an earlier run left out are built in as well: the '
+      'second part, with the results of the first', () async {
+    final whole = await mutate('lib/sign.dart', schemata: true);
+    await mutate('lib/sign.dart', schemata: true, shard: const Shard(1, 2));
+    out.clear();
+    expect(await mutate('lib/sign.dart', schemata: true, force: false), whole);
+    expect(
+      out,
+      contains(startsWith('  lib/sign.dart: 5 of 10 mutant(s) built in,')),
+    );
+    expect(
+      builtInLine('lib/sign.dart'),
+      '  lib/sign.dart: 4 killed with the mutants built in; 1 not killed '
+      'that way get a start of their own',
+    );
+  });
+
   group('interrupted', () {
     late CompiledCommandLine compiled;
 

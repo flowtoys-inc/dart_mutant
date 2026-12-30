@@ -64,7 +64,14 @@ int runMerge(MergeArgs args, Io io) {
     return 1;
   }
   final runs = merged.files;
-  final pageProblem = writeReportFiles(args.report, html, buildReport(runs));
+  final pageProblem = writeReportFiles(
+    args.report,
+    html,
+    buildReport(runs, lines: merged.lines),
+    title: merged.lines.isEmpty
+        ? 'Mutation report'
+        : 'Mutation report, some lines only',
+  );
   for (final MapEntry(key: path, value: run) in runs.entries) {
     io.out('  $path: ${totalCounts([run])}');
   }

@@ -284,6 +284,95 @@ void main() {
     });
   });
 
+  test('a report says which of its files were limited to which lines', () {
+    final report = buildReport(
+      {'lib/a.dart': runOf(const []), 'lib/b.dart': runOf(const [])},
+      lines: {
+        'lib/a.dart': [(first: 2, last: 3)],
+      },
+    );
+    expect(report['config'], {
+      'mutatorsVersion': 2,
+      'lines': {
+        'lib/a.dart': [
+          [2, 3],
+        ],
+      },
+    });
+    expect(buildReport(const {})['config'], {'mutatorsVersion': 2});
+  });
+
+  group('onLines: any line from the start of the mutant to its end', () {
+    const text = 'a\nbb\nccc\n';
+    bool on(int offset, int end, int line) => onLines(
+      text,
+      Mutant('Any', offset, end, ''),
+      [(first: line, last: line)],
+    );
+
+    test('a mutant within a line', () {
+      expect([1, 2, 3].map((line) => on(2, 4, line)), [false, true, false]);
+    });
+
+    test('a mutant over several lines counts on each of them', () {
+      expect([1, 2, 3, 4].map((line) => on(3, 6, line)), [
+        false,
+        true,
+        true,
+        false,
+      ]);
+    });
+
+    test('a mutant that ends with a line end ends where the report says: on '
+        'the next line', () {
+      expect(on(2, 5, 3), isTrue);
+      expect(positionOf(text, 5).line, 3);
+    });
+
+    test('without a limit every mutant counts', () {
+      expect(onLines(text, const Mutant('Any', 0, 1, ''), null), isTrue);
+      expect(onLines(text, const Mutant('Any', 0, 1, ''), const []), isFalse);
+    });
+  });
+
+  test('otherReportFiles: nothing is kept of a report whose limit cannot be '
+      'read', () {
+    expect(
+      otherReportFiles(
+        jsonEncode({
+          ...buildReport(const {}),
+          'config': {'mutatorsVersion': mutatorsVersion, 'lines': 1},
+          'files': {
+            'lib/b.dart': {'b': 1},
+          },
+        }),
+        ['lib/a.dart'],
+      ),
+      isEmpty,
+    );
+  });
+
+  test('otherReportFiles: nothing is kept of a run that was limited to some '
+      'lines', () {
+    expect(
+      otherReportFiles(
+        jsonEncode({
+          ...buildReport(
+            const {},
+            lines: {
+              'lib/b.dart': [(first: 1, last: 2)],
+            },
+          ),
+          'files': {
+            'lib/b.dart': {'b': 1},
+          },
+        }),
+        ['lib/a.dart'],
+      ),
+      isEmpty,
+    );
+  });
+
   test('otherReportFiles: nothing is kept of a part of a run', () {
     final files = {
       'lib/b.dart': {'b': 1},
@@ -411,6 +500,19 @@ void main() {
         'ArithmeticOperator null null',
         'NumberLiteral Killed null',
       ]);
+    });
+
+    test('a mutant that was never run is told from one that is measured '
+        'again', () {
+      final part = incrementalEntry(input, const [
+        MutantResult(plus, notRun),
+        MutantResult(one, timeout),
+        MutantResult(one, survived),
+      ]);
+      expect(
+        [for (final result in reusableResults(part, input)!) result.neverRun],
+        [true, false, false],
+      );
     });
 
     test('anything else that changed: nothing is reused', () {

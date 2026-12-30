@@ -1,10 +1,11 @@
 import 'dart:convert';
 
 import 'json.dart';
+import 'lines.dart';
 
 /// One file to mutate, and the test files that are run on its mutants.
 class Target {
-  const Target(this.file, this.tests);
+  const Target(this.file, this.tests, {this.lines});
 
   /// Relative to the package, with `/`.
   final String file;
@@ -12,6 +13,10 @@ class Target {
   /// Relative to the package, with `/`. May be empty: the run then fails for
   /// this file, because nothing could judge its mutants.
   final List<String> tests;
+
+  /// The lines the run is limited to in this file: a mutant that is on none
+  /// of them is not run. `null` for the whole file.
+  final List<LineRange>? lines;
 }
 
 /// Thrown by [parsePlan] when the text is not a plan.
@@ -51,6 +56,10 @@ final _leadingDots = RegExp(r'^(\./)+');
 /// }
 /// ```
 ///
+/// A target may have `"lines": [[12, 14], [30, 30]]` as well: only the
+/// mutants on those lines are run (see [Target.lines]). An empty list is a
+/// limit too: no mutant of the file is run, only its tests.
+///
 /// The order of `targets` is the order of the run and of the report. A file
 /// may be listed once. A key that is not one of these is refused: a
 /// misspelt key must not be a plan that says less than was meant.
@@ -84,7 +93,7 @@ List<Target> parsePlan(String text) {
     final target = asObject(item);
     // First: `"test"` for `"tests"` is then named, not just missed.
     for (final key in (target ?? const {}).keys) {
-      if (key != 'file' && key != 'tests') {
+      if (key != 'file' && key != 'tests' && key != 'lines') {
         throw PlanError('$at: unknown key ${jsonEncode(key)}');
       }
     }
@@ -112,7 +121,15 @@ List<Target> parsePlan(String text) {
     if (tests.toSet().length != tests.length) {
       throw PlanError('$at: a test is listed twice');
     }
-    targets.add(Target(file, tests));
+    final limited = target!.containsKey('lines');
+    final lines = parseLines(target['lines']);
+    if (limited && lines == null) {
+      throw PlanError(
+        '$at: "lines" must be a list of [first, last], with line numbers '
+        'from 1',
+      );
+    }
+    targets.add(Target(file, tests, lines: lines));
   }
   return targets;
 }

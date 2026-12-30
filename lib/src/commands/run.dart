@@ -14,6 +14,7 @@ import '../io/process.dart';
 import '../io/report_files.dart';
 import '../io/work_copies.dart';
 import '../json.dart';
+import '../lines.dart';
 import '../memory.dart';
 import '../mutant.dart';
 import '../mutation_run.dart';
@@ -220,7 +221,8 @@ void _writeIncremental(_State state, JsonObject files) {
 
 /// Writes the report of [runs] and [others] to [path], and as a page to
 /// [htmlPath] when `--html` asks for one, see [writeReportFiles]. With
-/// [shard] it is a part of a run, which says so in the title of the page.
+/// [shard] it is a part of a run, which says so in the title of the page, as
+/// does a run in which [lines] limited a file.
 String? _writeReport(
   String path,
   String? htmlPath,
@@ -228,13 +230,22 @@ String? _writeReport(
   JsonObject others, {
   Shard? shard,
   List<String> notTested = const [],
+  Map<String, List<LineRange>> lines = const {},
 }) => writeReportFiles(
   path,
   htmlPath,
-  buildReport(runs, others: others, shard: shard, notTested: notTested),
-  title: shard == null
-      ? 'Mutation report'
-      : 'Mutation report, shard ${shard.label}',
+  buildReport(
+    runs,
+    others: others,
+    shard: shard,
+    notTested: notTested,
+    lines: lines,
+  ),
+  title: [
+    'Mutation report',
+    if (shard != null) 'shard ${shard.label}',
+    if (lines.isNotEmpty) 'some lines only',
+  ].join(', '),
 );
 
 /// The files to mutate and their tests, from the plan or from the arguments.
@@ -889,6 +900,11 @@ Future<int> _locked(
       final List<Mutant> mutants;
       final List<String?> statuses;
       final List<String?> reasons;
+      // The mutants this run takes: with --shard those of its part, and with
+      // lines in the plan those on them. The others are left as they are.
+      final List<bool> mine;
+      // The mutants no run has tested yet.
+      final List<bool> untested;
       // The mutants of the file built into it, when that is asked for and
       // can be done, or else why it is not done.
       BuiltIn? built;
@@ -901,6 +917,7 @@ Future<int> _locked(
         mutants = [for (final result in reusable) result.mutant];
         statuses = [for (final result in reusable) result.status];
         reasons = [for (final result in reusable) result.reason];
+        untested = [for (final result in reusable) result.neverRun];
       } else {
         final syntax = findSyntaxMutants(source);
         if (syntax.syntaxErrors) {
@@ -930,43 +947,6 @@ Future<int> _locked(
               await analysis.compileErrorOf(path, mutant.applyTo(source)),
             );
           }
-          // With --shard only the mutants of this part are built in.
-          final compiling = [
-            for (final (index, reason) in reasons.indexed)
-              if (reason == null && (shard == null || shard.has(index))) index,
-          ];
-          if ((schemata || batch) &&
-              compiling.isNotEmpty &&
-              reasons.length == mutants.length) {
-            if (!paysToBuildIn(compiling.length, from: from)) {
-              // Before they are built in: that is part of what is saved.
-              few = compiling.length;
-            } else {
-              notBuilt =
-                  fileObstacle(source) ??
-                  targetObstacle(source) ??
-                  (batch
-                      ? wrapperObstacle(
-                          testTexts,
-                          exists: (path) => existsExact(root, path),
-                        )
-                      : testsObstacle(testTexts));
-              if (notBuilt == null) {
-                try {
-                  built = await buildIn(
-                    analysis,
-                    path,
-                    source,
-                    mutants,
-                    compiling,
-                    stopped: () => signals.signal != null,
-                  );
-                } on AnalysisUnavailable catch (error) {
-                  notBuilt = 'cannot be analyzed that way (${error.message})';
-                }
-              }
-            }
-          }
           await analysis.release(path);
           // Nothing is in the file yet: an analyzer that gives up on this
           // file (it is excluded from every context, say) fails the file,
@@ -981,16 +961,69 @@ Future<int> _locked(
         statuses = [
           for (final reason in reasons) reason == null ? null : compileError,
         ];
+        untested = List.filled(mutants.length, true);
+      }
+      mine = [
+        for (final (index, mutant) in mutants.indexed)
+          (shard == null || shard.has(index)) &&
+              onLines(source, mutant, target.lines),
+      ];
+      // Only the mutants of this run are built in, and none that an earlier
+      // run did not end: it would only be waited for twice.
+      final toBuild = [
+        for (var index = 0; index < mutants.length; index++)
+          if (mine[index] && untested[index] && statuses[index] == null) index,
+      ];
+      if ((schemata || batch) && toBuild.isNotEmpty) {
+        if (!paysToBuildIn(toBuild.length, from: from)) {
+          // Before they are built in: that is part of what is saved.
+          few = toBuild.length;
+        } else {
+          notBuilt =
+              fileObstacle(source) ??
+              targetObstacle(source) ??
+              (batch
+                  ? wrapperObstacle(
+                      testTexts,
+                      exists: (path) => existsExact(root, path),
+                    )
+                  : testsObstacle(testTexts));
+          if (notBuilt == null) {
+            try {
+              // Not open yet when the mutants are those of an earlier run.
+              analysis ??= PackageAnalysis.open(root);
+              try {
+                await analysis.take(path, source);
+                built = await buildIn(
+                  analysis,
+                  path,
+                  source,
+                  mutants,
+                  toBuild,
+                  stopped: () => signals.signal != null,
+                );
+              } finally {
+                // Also when it gave up: a later file may import this one.
+                await analysis.release(path);
+              }
+            } on AnalysisUnavailable catch (error) {
+              notBuilt = 'cannot be analyzed that way (${error.message})';
+            } catch (error) {
+              failures[path] =
+                  'cannot be analyzed (${'$error'.split('\n').first})';
+              continue;
+            }
+          }
+        }
       }
       if (signals.signal != null) {
         break;
       }
 
       final milliseconds = List<int>.filled(mutants.length, 0);
-      // With --shard the other mutants are left to the other parts.
       final own = [
         for (var index = 0; index < mutants.length; index++)
-          if (shard == null || shard.has(index)) index,
+          if (mine[index]) index,
       ];
       var pending = [
         for (final index in own)
@@ -998,6 +1031,17 @@ Future<int> _locked(
       ];
       final reused = reusable == null ? 0 : own.length - pending.length;
       tested += pending.length;
+      // With a limit to some lines there may be nothing to run, and no result
+      // of an earlier run to report: that the tests pass without a mutant
+      // would then go unchecked. A file whose tests fail is not one that was
+      // tested, whatever its lines are. Results on other lines do not stand
+      // for the tests: they can be older than what makes the tests fail.
+      final onlyTests =
+          target.lines != null &&
+          pending.isEmpty &&
+          !own.any(
+            (index) => statuses[index] == killed || statuses[index] == survived,
+          );
 
       var remaining = pending;
       var announced = false;
@@ -1267,15 +1311,18 @@ Future<int> _locked(
         }
       }
 
-      if (remaining.isNotEmpty) {
-        inPlace = true;
+      if (remaining.isNotEmpty || onlyTests) {
+        inPlace = inPlace || remaining.isNotEmpty;
         final run = mutantCommand(command, target.tests);
         final refused = own
             .where((index) => statuses[index] == compileError)
             .length;
         if (!announced) {
+          final what = onlyTests
+              ? 'no mutant to run on its lines, only the tests without one,'
+              : '${pending.length} of ${mutants.length} mutant(s)';
           io.out(
-            '  $path: ${pending.length} of ${mutants.length} mutant(s) with '
+            '  $path: $what with '
             '"${run.join(' ')}"'
             '${reusable != null || refused == 0 ? '' : ' ($refused do not compile)'}',
           );
@@ -1400,16 +1447,17 @@ Future<int> _locked(
         }
       }
 
-      // What is known of every mutant, also of those of another part: a
+      // What is known of every mutant, also of those this run did not take: a
       // later run in this package starts from it. Every mutant of this
-      // run has a status by now; only one of another part may have none.
+      // run has a status by now; only one it did not take may have none.
       final known = [
         for (final (index, mutant) in mutants.indexed)
           MutantResult(
             mutant,
-            shard == null || shard.has(index)
+            // One that did not end in an earlier run is still one of those.
+            mine[index]
                 ? statuses[index]!
-                : statuses[index] ?? notRun,
+                : statuses[index] ?? (untested[index] ? notRun : timeout),
             milliseconds: milliseconds[index],
             reason: reasons[index],
           ),
@@ -1418,9 +1466,7 @@ Future<int> _locked(
         source: source,
         results: [
           for (final (index, result) in known.indexed)
-            shard == null || shard.has(index)
-                ? result
-                : MutantResult(result.mutant, notRun),
+            mine[index] ? result : MutantResult(result.mutant, notRun),
         ],
       );
       runs[path] = run;
@@ -1470,6 +1516,10 @@ Future<int> _locked(
     others,
     shard: shard,
     notTested: failures.keys.toList(),
+    lines: {
+      for (final target in targets)
+        if (runs.containsKey(target.file)) target.file: ?target.lines,
+    },
   );
   final survivors = survivorLines(runs);
   if (survivors.isNotEmpty) {

@@ -323,6 +323,9 @@ Options:
                    files to mutate and, for each, the test files to run:
                      {"version": 1, "targets": [
                        {"file": "lib/a.dart", "tests": ["test/a_test.dart"]}]}
+                   With "lines": [[12, 14], [30, 30]] in a target only the
+                   mutants on those lines are run; the others are in the
+                   report as Pending.
                    A key it does not know is refused (exit code 2). Without a
                    plan the tests of lib/a.dart are lib/a_test.dart and
                    test/a_test.dart, whichever exist.
